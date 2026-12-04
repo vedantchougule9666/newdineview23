@@ -1,56 +1,26 @@
 import React, { useState, useEffect } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 import { useTable, RestaurantTable, formatDemoTableName } from '../../context/TableContext';
-import { Plus, Trash2, Printer, ExternalLink, QrCode, Copy, Check, Sparkles, RefreshCw, Wifi, Globe } from 'lucide-react';
-
-const CANONICAL_PUBLIC_URL = 'https://dineview-1.ai.studio';
-
-function isLocalOrPrivateHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  if (
-    !host ||
-    host === 'localhost' ||
-    host.endsWith('.localhost') ||
-    host.endsWith('.local') ||
-    host === '127.0.0.1' ||
-    host === '0.0.0.0' ||
-    host === '::1'
-  ) {
-    return true;
-  }
-  if (/^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^169\.254\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  if (/^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
-  return false;
-}
-
-function isAiStudioPreviewHost(hostname: string): boolean {
-  const host = hostname.toLowerCase().replace(/^\[|\]$/g, '');
-  return /^(ais-dev-|ais-pre-).+\.run\.app$/i.test(host);
-}
-
-function sanitizePublicOrigin(raw?: string | null): string | null {
-  if (!raw || typeof raw !== 'string') return null;
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  if (!trimmed || trimmed.includes('MY_APP_URL')) return null;
-  try {
-    const parsed = new URL(trimmed);
-    if (
-      (parsed.protocol === 'https:' || parsed.protocol === 'http:') &&
-      !isLocalOrPrivateHost(parsed.hostname) &&
-      !isAiStudioPreviewHost(parsed.hostname)
-    ) {
-      return parsed.origin.replace(/\/+$/, '');
-    }
-  } catch {}
-  return null;
-}
-
-function getCurrentPublishedOrigin(): string | null {
-  if (typeof window === 'undefined') return null;
-  return sanitizePublicOrigin(window.location.origin);
-}
+import {
+  Plus,
+  Trash2,
+  Printer,
+  ExternalLink,
+  QrCode,
+  Copy,
+  Check,
+  Sparkles,
+  RefreshCw,
+  Wifi,
+  Globe,
+  Download,
+} from 'lucide-react';
+import {
+  CANONICAL_CUSTOMER_APP_URL,
+  getConfiguredCustomerAppUrl,
+  sanitizeCustomerAppOrigin,
+  buildCustomerTableUrl,
+} from '../../config/customerAppUrl';
 
 export default function TableManager() {
   const { tables, allTables, loading, addTable, toggleTableActive, deleteTable, refresh } = useTable();
@@ -60,13 +30,8 @@ export default function TableManager() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  // Published site uses its own window.location.origin; AI Studio preview & local dev use non-preview VITE_APP_URL or canonical fallback.
-  const currentPublishedOrigin = getCurrentPublishedOrigin();
-  const configuredEnvPublicUrl =
-    sanitizePublicOrigin(import.meta.env.VITE_APP_URL) ||
-    sanitizePublicOrigin(import.meta.env.APP_URL);
-  const initialCanonicalPublicUrl =
-    currentPublishedOrigin || configuredEnvPublicUrl || CANONICAL_PUBLIC_URL;
+  // Use centralized official customer application URL (https://newdineview23.ai.studio)
+  const initialCanonicalPublicUrl = getConfiguredCustomerAppUrl();
 
   const [baseUrl, setBaseUrl] = useState<string>(initialCanonicalPublicUrl);
   const [detectedIpUrl, setDetectedIpUrl] = useState<string>('http://10.14.5.42:3000');
@@ -76,26 +41,23 @@ export default function TableManager() {
   const detectNetworkIp = async () => {
     setIsDetecting(true);
     try {
-      const publishedOrigin = getCurrentPublishedOrigin();
-      const envPublicUrl =
-        sanitizePublicOrigin(import.meta.env.VITE_APP_URL) ||
-        sanitizePublicOrigin(import.meta.env.APP_URL);
+      const configuredCustomerUrl = getConfiguredCustomerAppUrl();
       const res = await fetch('/api/network-info');
       if (res.ok) {
         const data = await res.json();
-        const serverPublicUrl = sanitizePublicOrigin(data.publicUrl);
+        const serverCustomerUrl =
+          sanitizeCustomerAppOrigin(data.customerAppUrl) ||
+          sanitizeCustomerAppOrigin(data.publicUrl);
         const resolvedPublicUrl =
-          publishedOrigin || envPublicUrl || serverPublicUrl || CANONICAL_PUBLIC_URL;
+          serverCustomerUrl || configuredCustomerUrl || CANONICAL_CUSTOMER_APP_URL;
         setPublicOnlineUrl(resolvedPublicUrl);
         setBaseUrl(resolvedPublicUrl);
         if (data.localUrl) {
           setDetectedIpUrl(data.localUrl);
         }
       } else {
-        const resolvedPublicUrl =
-          publishedOrigin || envPublicUrl || CANONICAL_PUBLIC_URL;
-        setPublicOnlineUrl(resolvedPublicUrl);
-        setBaseUrl(resolvedPublicUrl);
+        setPublicOnlineUrl(configuredCustomerUrl);
+        setBaseUrl(configuredCustomerUrl);
       }
     } catch (e) {
       console.warn('Could not auto-detect network info:', e);
@@ -113,7 +75,7 @@ export default function TableManager() {
   const normalizedDetectedIpUrl = detectedIpUrl.trim().replace(/\/+$/, '');
 
   const getTableUrl = (tableId: string) => {
-    return `${baseUrl.trim().replace(/\/+$/, '')}/?table=${tableId}`;
+    return buildCustomerTableUrl(tableId, baseUrl);
   };
 
   const handleCopyLink = async (tableId: string) => {
@@ -124,6 +86,41 @@ export default function TableManager() {
     } catch (err) {
       console.error('Failed to copy', err);
     }
+  };
+
+  const handleDownloadQr = (table: RestaurantTable) => {
+    const svgEl = document.getElementById(`qr-svg-${table.id}`);
+    if (!svgEl) return;
+
+    const serializer = new XMLSerializer();
+    let svgString = serializer.serializeToString(svgEl);
+    if (!svgString.includes('xmlns="http://www.w3.org/2000/svg"')) {
+      svgString = svgString.replace('<svg', '<svg xmlns="http://www.w3.org/2000/svg"');
+    }
+
+    const svgBlob = new Blob([svgString], { type: 'image/svg+xml;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(svgBlob);
+    const img = new Image();
+    img.onload = () => {
+      const canvas = document.createElement('canvas');
+      canvas.width = 600;
+      canvas.height = 600;
+      const ctx = canvas.getContext('2d');
+      if (ctx) {
+        ctx.fillStyle = '#FFFFFF';
+        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.drawImage(img, 40, 40, 520, 520);
+        const pngDataUrl = canvas.toDataURL('image/png');
+        const link = document.createElement('a');
+        link.href = pngDataUrl;
+        link.download = `DineView-QR-${table.id}.png`;
+        document.body.appendChild(link);
+        link.click();
+        document.body.removeChild(link);
+      }
+      URL.revokeObjectURL(blobUrl);
+    };
+    img.src = blobUrl;
   };
 
   const handleAddTable = async (e: React.FormEvent) => {
@@ -533,6 +530,7 @@ export default function TableManager() {
 
                   <div className="p-3 bg-white border border-border/80 rounded-md shadow-inner mb-4">
                     <QRCodeSVG
+                      id={`qr-svg-${t.id}`}
                       value={url}
                       size={160}
                       level="H"
@@ -540,8 +538,11 @@ export default function TableManager() {
                     />
                   </div>
 
-                  <p className="text-xs text-text-secondary mb-4">
+                  <p className="text-xs text-text-secondary mb-1">
                     Scan with camera to browse menu & order
+                  </p>
+                  <p className="text-[11px] font-mono text-text-muted mb-4 break-all">
+                    {url}
                   </p>
 
                   <div className="flex items-center gap-2 w-full pt-3 border-t border-border/50">
@@ -555,6 +556,15 @@ export default function TableManager() {
                       Test URL
                     </a>
                     <button
+                      type="button"
+                      onClick={() => handleDownloadQr(t)}
+                      className="p-2 border border-border rounded-sm text-text-secondary hover:text-text-primary hover:bg-bg-primary transition-colors"
+                      title="Download QR Code PNG"
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => handleCopyLink(t.id)}
                       className="p-2 border border-border rounded-sm text-text-secondary hover:text-text-primary hover:bg-bg-primary transition-colors"
                       title="Copy QR URL"

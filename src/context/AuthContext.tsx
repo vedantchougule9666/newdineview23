@@ -1,5 +1,9 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode } from 'react';
-import { getStaffSession, staffLogout } from '../services/staffAuthService';
+import {
+  getStaffSession,
+  staffLogout,
+  getInMemoryStaffSession,
+} from '../services/staffAuthService';
 
 interface AuthContextType {
   isAdmin: boolean;
@@ -11,11 +15,8 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [isAdmin, setIsAdmin] = useState<boolean>(() => {
-    try {
-      return sessionStorage.getItem('dineview_admin_auth') === 'true';
-    } catch {
-      return false;
-    }
+    const existing = getInMemoryStaffSession();
+    return Boolean(existing?.authenticated && existing.role === 'admin');
   });
 
   useEffect(() => {
@@ -25,18 +26,12 @@ export function AuthProvider({ children }: { children: ReactNode }) {
         if (!active) return;
         if (session.authenticated && session.role === 'admin') {
           setIsAdmin(true);
-          try {
-            sessionStorage.setItem('dineview_admin_auth', 'true');
-          } catch {}
         } else {
           setIsAdmin(false);
-          try {
-            sessionStorage.removeItem('dineview_admin_auth');
-          } catch {}
         }
       })
       .catch(() => {
-        // Keep current state if transient network issue
+        // Keep current in-memory state if transient network issue
       });
     return () => {
       active = false;
@@ -45,16 +40,10 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
   const login = () => {
     setIsAdmin(true);
-    try {
-      sessionStorage.setItem('dineview_admin_auth', 'true');
-    } catch {}
   };
 
   const logout = () => {
     setIsAdmin(false);
-    try {
-      sessionStorage.removeItem('dineview_admin_auth');
-    } catch {}
     staffLogout().catch(() => {});
   };
 

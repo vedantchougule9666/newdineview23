@@ -2,18 +2,21 @@ import React, { useEffect, useState } from 'react';
 import { Outlet, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { ChefHat, QrCode, LogOut, UtensilsCrossed, Bell } from 'lucide-react';
 import { useOrder } from '../../context/OrderContext';
-import { getStaffSession, staffLogout } from '../../services/staffAuthService';
+import {
+  getStaffSession,
+  staffLogout,
+  getInMemoryStaffSession,
+} from '../../services/staffAuthService';
 
 export default function ManagerLayout() {
   const navigate = useNavigate();
   const location = useLocation();
   const { orders } = useOrder();
   const [authStatus, setAuthStatus] = useState<'checking' | 'authorized' | 'unauthorized'>(() => {
-    try {
-      return sessionStorage.getItem('dineview_manager_auth') === 'true' ? 'authorized' : 'checking';
-    } catch {
-      return 'checking';
-    }
+    const existing = getInMemoryStaffSession();
+    return existing?.authenticated && (existing.role === 'manager' || existing.role === 'admin')
+      ? 'authorized'
+      : 'checking';
   });
 
   useEffect(() => {
@@ -22,17 +25,8 @@ export default function ManagerLayout() {
       .then((session) => {
         if (!active) return;
         if (session.authenticated && (session.role === 'manager' || session.role === 'admin')) {
-          try {
-            sessionStorage.setItem('dineview_manager_auth', 'true');
-            if (session.name) {
-              sessionStorage.setItem('dineview_manager_name', session.name);
-            }
-          } catch {}
           setAuthStatus('authorized');
         } else {
-          try {
-            sessionStorage.removeItem('dineview_manager_auth');
-          } catch {}
           setAuthStatus('unauthorized');
         }
       })
@@ -60,9 +54,6 @@ export default function ManagerLayout() {
   const pendingCount = orders.filter((o) => o.status === 'pending').length;
 
   const handleLogout = async () => {
-    try {
-      sessionStorage.removeItem('dineview_manager_auth');
-    } catch {}
     await staffLogout().catch(() => {});
     navigate('/manager/login');
   };

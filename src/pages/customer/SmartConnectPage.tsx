@@ -2,6 +2,10 @@ import React, { useState, useEffect } from 'react';
 import { useSearchParams, useNavigate } from 'react-router-dom';
 import { useTable } from '../../context/TableContext';
 import { Globe, Wifi, Laptop, ArrowRight, CheckCircle2 } from 'lucide-react';
+import {
+  getConfiguredCustomerAppUrl,
+  sanitizeCustomerAppOrigin,
+} from '../../config/customerAppUrl';
 
 export default function SmartConnectPage() {
   const [searchParams] = useSearchParams();
@@ -9,13 +13,13 @@ export default function SmartConnectPage() {
   const { setActiveTable } = useTable();
 
   const tableParam = searchParams.get('table')?.trim().toUpperCase() || 'COUNTER';
-  const envAppUrl = (import.meta.env.VITE_APP_URL || import.meta.env.APP_URL || '').replace(/\/$/, '');
+  const configuredAppUrl = getConfiguredCustomerAppUrl();
   const [networkInfo, setNetworkInfo] = useState<{
     tunnelUrl: string;
     lanUrl: string;
     localUrl: string;
   }>({
-    tunnelUrl: envAppUrl,
+    tunnelUrl: configuredAppUrl,
     lanUrl: typeof window !== 'undefined' ? window.location.origin : 'http://localhost:3000',
     localUrl: 'http://localhost:3000',
   });
@@ -38,7 +42,11 @@ export default function SmartConnectPage() {
     fetch('/api/network-info')
       .then((res) => res.json())
       .then((data) => {
-        const publicTunnel = data.publicUrl || data.tunnelUrl || envAppUrl;
+        const publicTunnel =
+          sanitizeCustomerAppOrigin(data.customerAppUrl) ||
+          sanitizeCustomerAppOrigin(data.publicUrl) ||
+          sanitizeCustomerAppOrigin(data.tunnelUrl) ||
+          configuredAppUrl;
         const localLan = data.localUrl || data.lanUrl || 'http://localhost:3000';
         setNetworkInfo({
           tunnelUrl: publicTunnel,
@@ -47,7 +55,7 @@ export default function SmartConnectPage() {
         });
       })
       .catch((err) => console.warn('Could not fetch network info:', err));
-  }, [envAppUrl]);
+  }, [configuredAppUrl]);
 
   // Countdown auto-redirect to menu
   useEffect(() => {

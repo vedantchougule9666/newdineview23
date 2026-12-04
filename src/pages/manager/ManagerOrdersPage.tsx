@@ -58,7 +58,7 @@ import {
 } from '../../services/sessionService';
 import { ReceiptModal } from '../../components/ReceiptModal';
 import { ReceiptData, buildConsolidatedSessionBill, isPayableOrder } from '../../services/billingService';
-import { revealOrderFullPhone } from '../../services/staffAuthService';
+import { revealOrderFullPhone, getInMemoryStaffSession } from '../../services/staffAuthService';
 
 const DATE_PRESETS: { id: DateFilterType; label: string }[] = [
   { id: 'today', label: 'Today' },
@@ -117,9 +117,7 @@ export default function ManagerOrdersPage() {
   const [menuSearchQuery, setMenuSearchQuery] = useState<string>('');
   const [selectedCategoryTab, setSelectedCategoryTab] = useState<string>('all');
 
-  const managerName = typeof window !== 'undefined'
-    ? sessionStorage.getItem('dineview_manager_name') || 'Kitchen Supervisor'
-    : 'Kitchen Supervisor';
+  const managerName = getInMemoryStaffSession()?.name || 'Kitchen Supervisor';
 
   // Real-time subscription to active & closed table sessions
   useEffect(() => {

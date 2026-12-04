@@ -105,26 +105,53 @@ export default function HomePage() {
   return (
     <>
       {/* Editorial Hero Showcase */}
-      <section className="w-full h-[46vh] md:h-[68vh] min-h-[340px] max-h-[680px] relative bg-[#161615] flex flex-col justify-end overflow-hidden">
-        {/* Measured scrim guaranteeing >=4.5:1 text contrast */}
-        <div className="absolute inset-0 bg-gradient-to-t from-black/80 via-black/40 to-black/15" />
+      <section
+        aria-label="DineView Restaurant Hero"
+        className="w-full h-[340px] sm:h-[420px] lg:h-[520px] min-h-[320px] max-h-[550px] relative bg-[#161615] flex items-center justify-center overflow-hidden"
+      >
+        {/* High-Resolution European Restaurant Interior Background Image */}
+        <picture className="absolute inset-0 w-full h-full pointer-events-none select-none">
+          <source srcSet="/images/hero-banner.webp" type="image/webp" />
+          <img
+            src="/images/hero-banner.webp"
+            alt="DineView European restaurant dining room interior with wooden tables, white tablecloths, and natural daylight"
+            width={1376}
+            height={768}
+            loading="eager"
+            fetchPriority="high"
+            decoding="async"
+            referrerPolicy="no-referrer"
+            onError={(e) => {
+              const target = e.currentTarget;
+              if (!target.dataset.fallbackApplied) {
+                target.dataset.fallbackApplied = 'true';
+                target.src = '/images/hero-banner.jpg';
+              }
+            }}
+            className="w-full h-full object-cover object-center"
+          />
+        </picture>
 
-        <div className="relative z-10 max-w-6xl w-full mx-auto px-4 sm:px-8 pb-10 md:pb-16 flex flex-col md:flex-row md:items-end justify-between gap-6">
-          <div className="max-w-2xl">
-            <h1 className="text-[clamp(2.5rem,5vw,4.5rem)] font-serif font-medium text-white tracking-tight leading-[1.05] mb-3">
-              DineView
-            </h1>
-            <p className="text-white/85 text-sm sm:text-base font-normal leading-relaxed max-w-xl">
-              {t.hero_subtitle}
-            </p>
-          </div>
-          <button
-            type="button"
-            onClick={(e) => scrollToSection('menu', e)}
-            className="self-start md:self-end bg-white text-text-primary px-6 py-3 rounded-sm text-sm font-medium hover:bg-bg-secondary transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+        {/* Subtle Dark Overlay (25-35% balanced gradient) preserving interior visibility & white text contrast */}
+        <div
+          aria-hidden="true"
+          className="absolute inset-0 bg-black/30 bg-gradient-to-b from-black/25 via-black/30 to-black/40"
+        />
+
+        {/* Centered Dynamic Multilingual Text */}
+        <div className="relative z-10 max-w-4xl w-full mx-auto px-4 sm:px-8 text-center flex flex-col items-center justify-center">
+          <h1 className="text-[clamp(2.625rem,6vw,4.75rem)] font-serif font-normal text-white tracking-tight leading-[1.08] mb-3 sm:mb-4 drop-shadow-sm">
+            DineView
+          </h1>
+          <p
+            className={`text-white/95 text-[clamp(0.72rem,1.4vw,1.05rem)] font-sans font-medium uppercase leading-relaxed max-w-2xl px-2 break-words drop-shadow-sm ${
+              lang === 'en' || lang === 'fr' || lang === 'es'
+                ? 'tracking-[0.22em] sm:tracking-[0.28em]'
+                : 'tracking-[0.06em] sm:tracking-[0.1em]'
+            }`}
           >
-            {t.nav_menu || 'Explore Menu'}
-          </button>
+            {t.hero_subtitle}
+          </p>
         </div>
       </section>
 

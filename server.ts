@@ -4,6 +4,10 @@ import express from "express";
 import path from "path";
 import os from "os";
 import { GoogleGenAI } from "@google/genai";
+import {
+  CANONICAL_CUSTOMER_APP_URL,
+  sanitizeCustomerAppOrigin,
+} from "./src/config/customerAppUrl";
 
 // --- Server-Side Staff Auth & Customer Phone Privacy Vault ---
 const STAFF_COOKIE_NAME = "dineview_staff_session";
@@ -219,19 +223,73 @@ function getConfiguredStaffPasscode(role: "manager" | "admin"): string | null {
   return trimmed.length > 0 ? trimmed : null;
 }
 
+// First-run claimed staff passcodes (scrypt hashes stored in server memory when env secret is unset).
+// A configured process.env passcode always overrides any claimed fallback hash.
+const claimedStaffPasscodes: Record<
+  "manager" | "admin",
+  { salt: string; hash: string } | null
+> = {
+  manager: null,
+  admin: null,
+};
+
+function hashPasscodeScrypt(passcode: string): { salt: string; hash: string } {
+  const salt = crypto.randomBytes(16).toString("hex");
+  const derived = crypto.scryptSync(passcode, salt, 64).toString("hex");
+  return { salt, hash: derived };
+}
+
+function verifyPasscodeScrypt(
+  passcode: string,
+  record: { salt: string; hash: string }
+): boolean {
+  const derived = crypto.scryptSync(passcode, record.salt, 64);
+  const expected = Buffer.from(record.hash, "hex");
+  if (derived.length !== expected.length) return false;
+  return crypto.timingSafeEqual(derived, expected);
+}
+
+function isStaffRoleConfigured(role: "manager" | "admin"): boolean {
+  return Boolean(getConfiguredStaffPasscode(role) || claimedStaffPasscodes[role]);
+}
+
 function verifyStaffPasscode(
   role: "manager" | "admin",
   passcode: string
 ): { ok: boolean; configured: boolean } {
-  const envPasscode = getConfiguredStaffPasscode(role);
-  if (!envPasscode) {
-    return { ok: false, configured: false };
-  }
   const trimmed = passcode.trim();
-  if (!trimmed) {
+  const envPasscode = getConfiguredStaffPasscode(role);
+  if (envPasscode) {
+    if (!trimmed) return { ok: false, configured: true };
+    return { ok: constantTimeCompare(trimmed, envPasscode), configured: true };
+  }
+
+  // Fallback to admin env passcode for manager access if ADMIN_PASSCODE is configured
+  if (role === "manager") {
+    const adminEnv = getConfiguredStaffPasscode("admin");
+    if (adminEnv && trimmed && constantTimeCompare(trimmed, adminEnv)) {
+      return { ok: true, configured: true };
+    }
+  }
+
+  const claimed = claimedStaffPasscodes[role];
+  if (claimed) {
+    if (!trimmed) return { ok: false, configured: true };
+    if (verifyPasscodeScrypt(trimmed, claimed)) {
+      return { ok: true, configured: true };
+    }
+    // Also allow admin claimed passcode on manager login
+    if (
+      role === "manager" &&
+      claimedStaffPasscodes.admin &&
+      verifyPasscodeScrypt(trimmed, claimedStaffPasscodes.admin)
+    ) {
+      return { ok: true, configured: true };
+    }
     return { ok: false, configured: true };
   }
-  return { ok: constantTimeCompare(trimmed, envPasscode), configured: true };
+
+  return { ok: false, configured: false };
 }
 
 export function getLocalIpAddress(): string {
@@ -567,6 +625,68 @@ async function startServer() {
   });
 
   // --- Staff Authentication Endpoints (Server-Side Verified) ---
+  app.get("/api/staff/status", (_req, res) => {
+    return res.json({
+      managerConfigured: isStaffRoleConfigured("manager"),
+      adminConfigured: isStaffRoleConfigured("admin"),
+    });
+  });
+
+  app.post("/api/staff/setup", (req, res) => {
+    const { role, passcode, name } = req.body || {};
+    if (role !== "manager" && role !== "admin") {
+      return res.status(400).json({ error: "Invalid staff role." });
+    }
+    if (typeof passcode !== "string" || passcode.trim().length < 4) {
+      return res.status(400).json({
+        error: "Passcode must be at least 4 characters long.",
+      });
+    }
+    if (isStaffRoleConfigured(role)) {
+      return res.status(409).json({
+        error: "Passcode is already configured for this role. Please sign in instead.",
+      });
+    }
+
+    const trimmedPasscode = passcode.trim();
+    const hashed = hashPasscodeScrypt(trimmedPasscode);
+    claimedStaffPasscodes[role] = hashed;
+
+    // If neither role was claimed yet, initialize the companion role if also unconfigured
+    // so the operator can seamlessly access their staff views with the same initial passcode
+    const otherRole = role === "manager" ? "admin" : "manager";
+    if (!isStaffRoleConfigured(otherRole)) {
+      claimedStaffPasscodes[otherRole] = hashed;
+    }
+
+    const safeName =
+      typeof name === "string" && name.trim()
+        ? name.trim().slice(0, 64)
+        : role === "manager"
+        ? "Kitchen Manager"
+        : "Restaurant Admin";
+
+    const now = Date.now();
+    const payload: StaffSessionPayload = {
+      role,
+      name: safeName,
+      iat: now,
+      exp: now + STAFF_TOKEN_TTL_MS,
+    };
+    const token = signStaffToken(payload);
+
+    res.setHeader(
+      "Set-Cookie",
+      buildStaffCookie(req, token, Math.floor(STAFF_TOKEN_TTL_MS / 1000))
+    );
+    return res.json({
+      ok: true,
+      role: payload.role,
+      name: payload.name,
+      token,
+    });
+  });
+
   app.post("/api/staff/login", (req, res) => {
     const { role, passcode, name } = req.body || {};
     if (role !== "manager" && role !== "admin") {
@@ -579,10 +699,11 @@ async function startServer() {
     const verification = verifyStaffPasscode(role, passcode);
     if (!verification.configured) {
       return res.status(503).json({
+        needsSetup: true,
         error:
           role === "manager"
-            ? "Manager authentication is not configured. Please contact the administrator."
-            : "Admin authentication is not configured. Please contact the administrator.",
+            ? "No manager passcode has been set yet. Claim your initial manager passcode below."
+            : "No admin password has been set yet. Claim your initial admin password below.",
       });
     }
     if (!verification.ok) {
@@ -730,66 +851,16 @@ async function startServer() {
   });
 
   // Network info endpoint for mobile QR code generation (supports both public online URL and local Wi-Fi IP)
-  app.get("/api/network-info", (req, res) => {
-    const CANONICAL_PUBLIC_URL = "https://dineview-1.ai.studio";
+  app.get("/api/network-info", (_req, res) => {
     const ip = getLocalIpAddress();
 
-    const isLocalOrPrivateHost = (hostname: string): boolean => {
-      const host = hostname.toLowerCase().replace(/^\[|\]$/, "");
-      return (
-        !host ||
-        host === "localhost" ||
-        host.endsWith(".localhost") ||
-        host.endsWith(".local") ||
-        host === "127.0.0.1" ||
-        host === "0.0.0.0" ||
-        host === "::1" ||
-        /^10\.\d{1,3}\.\d{1,3}\.\d{1,3}$/.test(host) ||
-        /^192\.168\.\d{1,3}\.\d{1,3}$/.test(host) ||
-        /^169\.254\.\d{1,3}\.\d{1,3}$/.test(host) ||
-        /^172\.(1[6-9]|2\d|3[0-1])\.\d{1,3}\.\d{1,3}$/.test(host)
-      );
-    };
-
-    const isAiStudioPreviewHost = (hostname: string): boolean => {
-      const host = hostname.toLowerCase().replace(/^\[|\]$/, "");
-      return /^(ais-dev-|ais-pre-).+\.run\.app$/i.test(host);
-    };
-
-    const sanitizePublicUrl = (raw?: string | null): string | null => {
-      if (!raw || typeof raw !== "string") return null;
-      const trimmed = raw.trim().replace(/\/+$/, "");
-      if (!trimmed || trimmed.includes("MY_APP_URL")) return null;
-      try {
-        const parsed = new URL(trimmed);
-        if (
-          (parsed.protocol === "https:" || parsed.protocol === "http:") &&
-          !isLocalOrPrivateHost(parsed.hostname) &&
-          !isAiStudioPreviewHost(parsed.hostname)
-        ) {
-          return parsed.origin.replace(/\/+$/, "");
-        }
-      } catch {}
-      return null;
-    };
-
-    const rawHost = String(req.headers["x-forwarded-host"] || req.headers.host || "")
-      .split(",")[0]
-      .trim();
-    const rawProto = String(req.headers["x-forwarded-proto"] || req.protocol || "https")
-      .split(",")[0]
-      .trim();
-
-    let requestPublicUrl: string | null = null;
-    if (rawHost && /^[a-z0-9.-]+(:\d+)?$/i.test(rawHost)) {
-      const scheme = rawProto === "http" ? "http" : "https";
-      requestPublicUrl = sanitizePublicUrl(`${scheme}://${rawHost}`);
-    }
-
     const envPublicUrl =
-      sanitizePublicUrl(process.env.VITE_APP_URL) ||
-      sanitizePublicUrl(process.env.APP_URL);
-    const publicUrl = requestPublicUrl || envPublicUrl || CANONICAL_PUBLIC_URL;
+      sanitizeCustomerAppOrigin(process.env.VITE_CUSTOMER_APP_URL) ||
+      sanitizeCustomerAppOrigin(process.env.CUSTOMER_APP_URL) ||
+      sanitizeCustomerAppOrigin(process.env.VITE_APP_URL) ||
+      sanitizeCustomerAppOrigin(process.env.APP_URL);
+
+    const publicUrl = envPublicUrl || CANONICAL_CUSTOMER_APP_URL;
     const localUrl = `http://${ip}:${PORT}`;
     const url = publicUrl || localUrl;
     res.json({
@@ -797,6 +868,7 @@ async function startServer() {
       port: PORT,
       url,
       publicUrl,
+      customerAppUrl: publicUrl,
       tunnelUrl: publicUrl,
       localUrl,
       lanUrl: localUrl,

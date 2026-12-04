@@ -9,9 +9,10 @@ export interface StaffSessionInfo {
   name?: string;
 }
 
-// Keep staff bearer token strictly in JS memory (never persisted in localStorage/sessionStorage).
-// Page reloads authenticate seamlessly via the server-set HttpOnly cookie.
+// Keep staff bearer token and active session strictly in JS memory (never persisted in localStorage/sessionStorage).
+// Page reloads authenticate via the server-set HttpOnly cookie.
 let inMemoryStaffToken: string | null = null;
+let inMemoryStaffSession: StaffSessionInfo | null = null;
 
 function buildStaffHeaders(includeJson = true): Record<string, string> {
   const headers: Record<string, string> = {
@@ -26,11 +27,85 @@ function buildStaffHeaders(includeJson = true): Record<string, string> {
   return headers;
 }
 
-export async function staffLogin(
+export function getInMemoryStaffSession(): StaffSessionInfo | null {
+  return inMemoryStaffSession;
+}
+
+export async function getStaffAuthStatus(): Promise<{
+  managerConfigured: boolean;
+  adminConfigured: boolean;
+}> {
+  try {
+    const res = await fetch('/api/staff/status', {
+      method: 'GET',
+      credentials: 'include',
+      headers: buildStaffHeaders(false),
+    });
+    if (!res.ok) {
+      return { managerConfigured: true, adminConfigured: true };
+    }
+    const data = await res.json().catch(() => ({}));
+    return {
+      managerConfigured: Boolean(data.managerConfigured),
+      adminConfigured: Boolean(data.adminConfigured),
+    };
+  } catch {
+    return { managerConfigured: true, adminConfigured: true };
+  }
+}
+
+export async function setupStaffPasscode(
   role: StaffRole,
   passcode: string,
   name?: string
 ): Promise<{ ok: boolean; role?: StaffRole; name?: string; error?: string }> {
+  try {
+    const res = await fetch('/api/staff/setup', {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'DineView-Staff',
+      },
+      body: JSON.stringify({ role, passcode, name }),
+    });
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      return { ok: false, error: data.error || 'Could not configure passcode.' };
+    }
+
+    if (typeof data.token === 'string' && data.token) {
+      inMemoryStaffToken = data.token;
+    }
+    inMemoryStaffSession = {
+      authenticated: true,
+      role: data.role || role,
+      name: data.name || name,
+    };
+
+    return {
+      ok: true,
+      role: data.role,
+      name: data.name,
+    };
+  } catch (err) {
+    console.error('[staffAuthService] setup request failed:', err);
+    return { ok: false, error: 'Unable to reach authentication server. Please try again.' };
+  }
+}
+
+export async function staffLogin(
+  role: StaffRole,
+  passcode: string,
+  name?: string
+): Promise<{
+  ok: boolean;
+  role?: StaffRole;
+  name?: string;
+  error?: string;
+  needsSetup?: boolean;
+}> {
   try {
     const res = await fetch('/api/staff/login', {
       method: 'POST',
@@ -44,12 +119,21 @@ export async function staffLogin(
 
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
-      return { ok: false, error: data.error || 'Authentication failed.' };
+      return {
+        ok: false,
+        needsSetup: Boolean(data.needsSetup),
+        error: data.error || 'Authentication failed.',
+      };
     }
 
     if (typeof data.token === 'string' && data.token) {
       inMemoryStaffToken = data.token;
     }
+    inMemoryStaffSession = {
+      authenticated: true,
+      role: data.role || role,
+      name: data.name || name,
+    };
 
     return {
       ok: true,
@@ -70,21 +154,28 @@ export async function getStaffSession(): Promise<StaffSessionInfo> {
       headers: buildStaffHeaders(false),
     });
     if (!res.ok) {
+      inMemoryStaffSession = null;
       return { authenticated: false };
     }
     const data = await res.json().catch(() => ({}));
-    return {
+    const info: StaffSessionInfo = {
       authenticated: Boolean(data.authenticated),
       role: data.role,
       name: data.name,
     };
+    inMemoryStaffSession = info.authenticated ? info : null;
+    return info;
   } catch {
+    if (inMemoryStaffSession?.authenticated) {
+      return inMemoryStaffSession;
+    }
     return { authenticated: false };
   }
 }
 
 export async function staffLogout(): Promise<void> {
   inMemoryStaffToken = null;
+  inMemoryStaffSession = null;
   try {
     await fetch('/api/staff/logout', {
       method: 'POST',
