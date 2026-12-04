@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, ReactNode, useEffect } from 'react';
 import { useLocation } from 'react-router-dom';
 import { CartItem } from './CartContext';
-import { db } from '../lib/firebase';
+import { db, executeFirestoreWrite } from '../lib/firebase';
 import { collection, doc, setDoc, updateDoc, deleteDoc, onSnapshot, query, orderBy, limit, getDoc } from 'firebase/firestore';
 import { ensureSession, addOrderToSession, recalcSessionTotal, getSessionById } from '../services/sessionService';
 import { maskPhone, hashPhone } from '../services/customerService';
@@ -27,6 +27,57 @@ export interface Order {
   managerConfirmedAt?: string;
   managerConfirmedBy?: string;
   kitchenNotes?: string;
+}
+
+const LOCAL_ORDERS_STORAGE_KEY = 'dineview_local_orders';
+
+export function readLocalCachedOrders(): Record<string, Order> {
+  if (typeof window === 'undefined') return {};
+  try {
+    const raw = window.localStorage.getItem(LOCAL_ORDERS_STORAGE_KEY);
+    if (!raw) return {};
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : {};
+  } catch {
+    return {};
+  }
+}
+
+function saveLocalCachedOrder(order: Order): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cache = readLocalCachedOrders();
+    cache[order.id] = order;
+    window.localStorage.setItem(LOCAL_ORDERS_STORAGE_KEY, JSON.stringify(cache));
+  } catch {
+    // Ignore localStorage quota issues
+  }
+}
+
+function updateLocalCachedOrder(orderId: string, patch: Partial<Order>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cache = readLocalCachedOrders();
+    if (cache[orderId]) {
+      cache[orderId] = { ...cache[orderId], ...patch };
+      window.localStorage.setItem(LOCAL_ORDERS_STORAGE_KEY, JSON.stringify(cache));
+    }
+  } catch {
+    // Ignore
+  }
+}
+
+function removeLocalCachedOrder(orderId: string): void {
+  if (typeof window === 'undefined') return;
+  try {
+    const cache = readLocalCachedOrders();
+    if (cache[orderId]) {
+      delete cache[orderId];
+      window.localStorage.setItem(LOCAL_ORDERS_STORAGE_KEY, JSON.stringify(cache));
+    }
+  } catch {
+    // Ignore
+  }
 }
 
 interface OrderContextType {
@@ -73,12 +124,20 @@ export function OrderProvider({ children }: { children: ReactNode }) {
       q,
       (snapshot) => {
         const fetchedOrders: Order[] = [];
-        snapshot.forEach((doc) => {
-          const data = doc.data() as any;
+        const seenIds = new Set<string>();
+        snapshot.forEach((docSnap) => {
+          const data = docSnap.data() as any;
           if (!data.isSession && data.items && Array.isArray(data.items)) {
             fetchedOrders.push(data as Order);
+            seenIds.add(data.id);
           }
         });
+        const localCache = readLocalCachedOrders();
+        for (const cachedOrder of Object.values(localCache)) {
+          if (cachedOrder && cachedOrder.id && !seenIds.has(cachedOrder.id)) {
+            fetchedOrders.unshift(cachedOrder);
+          }
+        }
         setOrders(fetchedOrders);
       },
       (error) => {
@@ -179,9 +238,12 @@ export function OrderProvider({ children }: { children: ReactNode }) {
         newOrder.tableSessionId = tableSessionId;
       }
 
+      // Cache order locally first so it is immediately accessible even if Firestore write quota is exhausted
+      saveLocalCachedOrder(newOrder);
+
       // Write order to Firestore (if the table session closed mid-flight, open a brand-new active session for this visit)
       try {
-        await setDoc(doc(db, 'orders', orderId), newOrder);
+        await executeFirestoreWrite(() => setDoc(doc(db, 'orders', orderId), newOrder));
       } catch (writeErr: any) {
         if (tableSessionId && resolvedTableId !== 'COUNTER') {
           const checkSess = await getSessionById(tableSessionId);
@@ -196,7 +258,8 @@ export function OrderProvider({ children }: { children: ReactNode }) {
             }
             tableSessionId = freshSession.id;
             newOrder.tableSessionId = tableSessionId;
-            await setDoc(doc(db, 'orders', orderId), newOrder);
+            saveLocalCachedOrder(newOrder);
+            await executeFirestoreWrite(() => setDoc(doc(db, 'orders', orderId), newOrder));
           } else {
             throw writeErr;
           }
@@ -209,12 +272,14 @@ export function OrderProvider({ children }: { children: ReactNode }) {
       // Write encrypted contact payload to separate order_contacts collection (decryptable only by authorized staff via backend)
       if (encryptedPhone) {
         try {
-          await setDoc(doc(db, 'order_contacts', orderId), {
-            orderId,
-            maskedPhone: maskedCustomerPhone,
-            encryptedPhone,
-            createdAt,
-          });
+          await executeFirestoreWrite(() =>
+            setDoc(doc(db, 'order_contacts', orderId), {
+              orderId,
+              maskedPhone: maskedCustomerPhone,
+              encryptedPhone,
+              createdAt,
+            })
+          );
         } catch (contactErr) {
           console.warn('[placeOrder] Could not write protected order contact record:', contactErr);
         }
@@ -234,10 +299,12 @@ export function OrderProvider({ children }: { children: ReactNode }) {
           console.error('[placeOrder] addOrderToSession failed:', sessionErr);
           if (sessionErr?.code !== 'SESSION_CLOSED') {
             try {
-              await updateDoc(doc(db, 'orders', orderId), { 
-                status: 'cancelled',
-                kitchenNotes: `Session aggregation failed: ${sessionErr?.message || sessionErr}`
-              });
+              await executeFirestoreWrite(() =>
+                updateDoc(doc(db, 'orders', orderId), {
+                  status: 'cancelled',
+                  kitchenNotes: `Session aggregation failed: ${sessionErr?.message || sessionErr}`,
+                })
+              );
             } catch (cleanupErr) {
               console.warn('[placeOrder] Could not mark orphan order cancelled:', cleanupErr);
             }
@@ -277,7 +344,9 @@ export function OrderProvider({ children }: { children: ReactNode }) {
       }
 
       await assertSessionNotClosed(sessionId);
-      await updateDoc(orderRef, { status });
+      setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, status } : o)));
+      updateLocalCachedOrder(orderId, { status });
+      await executeFirestoreWrite(() => updateDoc(orderRef, { status }));
 
       // Recalculate payable session totals whenever an order status changes
       if (sessionId) {
@@ -313,7 +382,9 @@ export function OrderProvider({ children }: { children: ReactNode }) {
       payload.kitchenNotes = kitchenNotes;
     }
 
-    await updateDoc(orderRef, payload);
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...payload } : o)));
+    updateLocalCachedOrder(orderId, payload);
+    await executeFirestoreWrite(() => updateDoc(orderRef, payload));
 
     // Recalculate parent table session to keep bill in sync
     if (sessionId) {
@@ -345,7 +416,9 @@ export function OrderProvider({ children }: { children: ReactNode }) {
     if (kitchenNotes !== undefined) {
       payload.kitchenNotes = kitchenNotes;
     }
-    await updateDoc(orderRef, payload);
+    setOrders((prev) => prev.map((o) => (o.id === orderId ? { ...o, ...payload } : o)));
+    updateLocalCachedOrder(orderId, payload);
+    await executeFirestoreWrite(() => updateDoc(orderRef, payload));
 
     // Recalculate session payable bill immediately once order is confirmed
     if (sessionId) {
@@ -368,12 +441,15 @@ export function OrderProvider({ children }: { children: ReactNode }) {
 
       await assertSessionNotClosed(sessionId);
 
+      setOrders((prev) => prev.filter((o) => o.id !== orderId));
+      removeLocalCachedOrder(orderId);
+
       // Permanently delete the order document so it cannot reappear on refresh
-      await deleteDoc(orderRef);
+      await executeFirestoreWrite(() => deleteDoc(orderRef));
 
       // Also remove protected phone record if present
       try {
-        await deleteDoc(doc(db, 'order_contacts', orderId));
+        await executeFirestoreWrite(() => deleteDoc(doc(db, 'order_contacts', orderId)));
       } catch {
         // Ignore if order had no protected contact record
       }
@@ -389,7 +465,7 @@ export function OrderProvider({ children }: { children: ReactNode }) {
   };
 
   const getOrderById = (orderId: string) => {
-    return orders.find((o) => o.id === orderId);
+    return orders.find((o) => o.id === orderId) || readLocalCachedOrders()[orderId];
   };
 
   return (

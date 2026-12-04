@@ -1,6 +1,6 @@
 import React, { useEffect, useState, useMemo } from 'react';
 import { useParams, useNavigate, useOutletContext } from 'react-router-dom';
-import { Order, OrderStatus } from '../../context/OrderContext';
+import { Order, OrderStatus, readLocalCachedOrders } from '../../context/OrderContext';
 import { useTable } from '../../context/TableContext';
 import {
   CheckCircle2,
@@ -89,12 +89,17 @@ export default function OrderStatusPage() {
         if (docSnapshot.exists()) {
           setOrder(docSnapshot.data() as Order);
         } else {
-          setOrder(null);
+          const fallbackLocalOrder = readLocalCachedOrders()[id];
+          setOrder(fallbackLocalOrder || null);
         }
         setLoading(false);
       },
       (error) => {
         console.error('Failed to subscribe to order updates:', error);
+        const fallbackLocalOrder = readLocalCachedOrders()[id];
+        if (fallbackLocalOrder) {
+          setOrder(fallbackLocalOrder);
+        }
         setLoading(false);
       }
     );

@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useEffect, useCallback, ReactNode, useRef } from 'react';
 import { MENU_DATA, MenuCategory, MenuItem } from '../data/menu';
-import { db } from '../lib/firebase';
+import { db, executeFirestoreWrite } from '../lib/firebase';
 import { 
   collection, 
   doc, 
@@ -81,13 +81,22 @@ function mergeWithDefaultMenuData(loadedCategories: MenuCategory[]): {
           if (defaultItem.modelUrl && current.modelUrl !== defaultItem.modelUrl) {
             updated.modelUrl = defaultItem.modelUrl;
             itemChanged = true;
+          } else if (!defaultItem.modelUrl && current.modelUrl) {
+            delete updated.modelUrl;
+            itemChanged = true;
           }
           if (defaultItem.modelUrlAr && current.modelUrlAr !== defaultItem.modelUrlAr) {
             updated.modelUrlAr = defaultItem.modelUrlAr;
             itemChanged = true;
+          } else if (!defaultItem.modelUrlAr && current.modelUrlAr) {
+            delete updated.modelUrlAr;
+            itemChanged = true;
           }
           if (defaultItem.iosSrc && current.iosSrc !== defaultItem.iosSrc) {
             updated.iosSrc = defaultItem.iosSrc;
+            itemChanged = true;
+          } else if (!defaultItem.iosSrc && current.iosSrc) {
+            delete updated.iosSrc;
             itemChanged = true;
           }
           if (defaultItem.image.startsWith('/models/img/') && current.image !== defaultItem.image) {
@@ -186,48 +195,6 @@ export function MenuProvider({ children }: { children: ReactNode }) {
     }
   }, [broadcastUpdate]);
 
-  const syncMergedCategoriesToFirestore = useCallback(async (mergedList: MenuCategory[]) => {
-    if (isSyncingDefaultsRef.current) return;
-    isSyncingDefaultsRef.current = true;
-    try {
-      const cleanList: MenuCategory[] = JSON.parse(JSON.stringify(mergedList));
-      for (let idx = 0; idx < cleanList.length; idx++) {
-        const cat = cleanList[idx];
-        const pos = getCategoryPosition(cat.id, idx);
-        await setDoc(doc(db, 'menu', cat.id), {
-          id: cat.id,
-          name: cat.name,
-          position: pos,
-          items: cat.items,
-          updatedAt: new Date().toISOString()
-        }, { merge: true });
-      }
-      await setDoc(doc(db, 'menu', 'categories'), {
-        categories: cleanList,
-        position: 0,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
-    } catch (err) {
-      console.warn('[MenuContext] Could not sync merged default categories to Firestore:', err);
-    } finally {
-      isSyncingDefaultsRef.current = false;
-    }
-  }, []);
-
-  // Seed default menu to Firestore if collection or /menu/categories is empty
-  const seedFirestoreIfEmpty = useCallback(async () => {
-    try {
-      const catDoc = await getDoc(doc(db, 'menu', 'categories'));
-      if (!catDoc.exists() || !catDoc.data()?.categories?.length) {
-        console.log('[MenuContext] Firestore /menu/categories is empty. Seeding initial categories...');
-        const initialList = getDevFallbackCategories();
-        await syncMergedCategoriesToFirestore(initialList);
-      }
-    } catch (err) {
-      console.warn('[MenuContext] Could not seed Firestore /menu:', err);
-    }
-  }, [syncMergedCategoriesToFirestore]);
-
   // Invalidate cache
   const invalidateCache = useCallback(() => {
     try {
@@ -235,7 +202,7 @@ export function MenuProvider({ children }: { children: ReactNode }) {
     } catch {}
   }, []);
 
-  // Re-fetch latest menu from Firestore /menu/categories
+  // Re-fetch latest menu from Firestore /menu/categories (read-only; merges defaults in memory without writing to Firestore)
   const refreshMenu = useCallback(async () => {
     invalidateCache();
 
@@ -245,12 +212,8 @@ export function MenuProvider({ children }: { children: ReactNode }) {
       if (catDoc.exists()) {
         const d = catDoc.data();
         if (d?.categories && Array.isArray(d.categories) && d.categories.length > 0) {
-          const { categories: merged, needsSync } = mergeWithDefaultMenuData(d.categories);
+          const { categories: merged } = mergeWithDefaultMenuData(d.categories);
           applyCategoriesUpdate(merged, true);
-          if (needsSync) {
-            void syncMergedCategoriesToFirestore(merged);
-          }
-          console.log('[MenuContext] snapshot size ->', merged.length);
           return;
         }
       }
@@ -258,7 +221,7 @@ export function MenuProvider({ children }: { children: ReactNode }) {
       console.warn('[MenuContext] refreshMenu doc error:', err);
     }
 
-    // 2. Try querying /menu ordered by position
+    // 2. Fallback: query /menu ordered by position
     try {
       const menuQuery = query(collection(db, 'menu'), orderBy('position'));
       const snapshot = await getDocs(menuQuery);
@@ -283,20 +246,16 @@ export function MenuProvider({ children }: { children: ReactNode }) {
       });
 
       if (fetchedCats.length > 0) {
-        const { categories: merged, needsSync } = mergeWithDefaultMenuData(fetchedCats);
+        const { categories: merged } = mergeWithDefaultMenuData(fetchedCats);
         applyCategoriesUpdate(merged, true);
-        if (needsSync) {
-          void syncMergedCategoriesToFirestore(merged);
-        }
-        console.log('[MenuContext] snapshot size ->', merged.length);
         return;
       }
     } catch (err) {
       console.warn('[MenuContext] refreshMenu query error:', err);
     }
-  }, [invalidateCache, applyCategoriesUpdate, syncMergedCategoriesToFirestore]);
+  }, [invalidateCache, applyCategoriesUpdate]);
 
-  // Firestore onSnapshot listener on Firestore /menu/categories and collection(db, 'menu')
+  // Read-only Firestore onSnapshot listener on /menu/categories (never triggers automatic Firestore writes on load)
   useEffect(() => {
     let isSubscribed = true;
     let bc: BroadcastChannel | null = null;
@@ -309,8 +268,6 @@ export function MenuProvider({ children }: { children: ReactNode }) {
           if (event.data?.type === 'menu-updated' && Array.isArray(event.data?.categories)) {
             if (isSubscribed) {
               setCategories(event.data.categories);
-              console.log('[MenuContext] snapshot ->', event.data.categories.length);
-              console.log('[MenuContext] snapshot size ->', event.data.categories.length);
             }
           }
         };
@@ -324,15 +281,12 @@ export function MenuProvider({ children }: { children: ReactNode }) {
       const customEvent = e as CustomEvent<MenuCategory[]>;
       if (customEvent.detail && Array.isArray(customEvent.detail) && isSubscribed) {
         setCategories(customEvent.detail);
-        console.log('[MenuContext] snapshot ->', customEvent.detail.length);
-        console.log('[MenuContext] snapshot size ->', customEvent.detail.length);
       }
     };
     window.addEventListener(CUSTOM_EVENT_NAME, handleCustomEvent);
 
-    // 3. Setup Firestore onSnapshot listener directly on /menu/categories doc
+    // 3. Setup single read-only Firestore onSnapshot listener on /menu/categories doc
     let unsubscribeCatDoc: (() => void) | null = null;
-    let unsubscribeFirestoreCol: (() => void) | null = null;
 
     try {
       const categoriesDocRef = doc(db, 'menu', 'categories');
@@ -343,99 +297,28 @@ export function MenuProvider({ children }: { children: ReactNode }) {
           if (docSnap.exists()) {
             const data = docSnap.data();
             if (data?.categories && Array.isArray(data.categories) && data.categories.length > 0) {
-              const { categories: merged, needsSync } = mergeWithDefaultMenuData(data.categories);
+              const { categories: merged } = mergeWithDefaultMenuData(data.categories);
               setCategories(merged);
               broadcastUpdate(merged);
-              if (needsSync) {
-                void syncMergedCategoriesToFirestore(merged);
-              }
-              console.log('[MenuContext] snapshot ->', merged.length);
-              console.log('[MenuContext] snapshot size ->', merged.length);
               return;
             }
           }
-        },
-        (error) => {
-          console.warn('[MenuContext] Firestore /menu/categories onSnapshot error, falling back to MENU_DATA:', error);
-          // Falls back to MENU_DATA only when offline or error
+          // If Firestore doc is empty, keep in-memory merged MENU_DATA without writing to Firestore
           if (categoriesRef.current.length === 0) {
-            const fallback = getDevFallbackCategories();
-            setCategories(fallback);
-            console.log('[MenuContext] snapshot ->', fallback.length);
-            console.log('[MenuContext] snapshot size (offline fallback) ->', fallback.length);
+            setCategories(getDevFallbackCategories());
+          }
+        },
+        () => {
+          // On offline or quota error, use in-memory MENU_DATA fallback cleanly
+          if (categoriesRef.current.length === 0) {
+            setCategories(getDevFallbackCategories());
           }
         }
       );
-    } catch (err) {
-      console.warn('[MenuContext] Failed to attach onSnapshot to /menu/categories:', err);
-    }
-
-    // Also listen to collection(db, 'menu'), orderBy('position') for individual doc updates
-    try {
-      const menuQuery = query(collection(db, 'menu'), orderBy('position'));
-      unsubscribeFirestoreCol = onSnapshot(
-        menuQuery,
-        (snapshot) => {
-          if (!isSubscribed) return;
-
-          const fetchedCats: MenuCategory[] = [];
-          let aggregatedCategoriesDoc: MenuCategory[] | null = null;
-
-          snapshot.forEach((docSnap) => {
-            if (docSnap.id === 'categories') {
-              const d = docSnap.data();
-              if (d?.categories && Array.isArray(d.categories)) {
-                aggregatedCategoriesDoc = d.categories;
-              }
-            } else {
-              const d = docSnap.data();
-              if (d?.items && Array.isArray(d.items)) {
-                fetchedCats.push({
-                  id: docSnap.id,
-                  name: d.name || docSnap.id,
-                  items: d.items
-                });
-              }
-            }
-          });
-
-          const rawCategories = fetchedCats.length > 0 
-            ? fetchedCats 
-            : (aggregatedCategoriesDoc || []);
-
-          if (rawCategories.length > 0) {
-            const { categories: finalCategories, needsSync } = mergeWithDefaultMenuData(rawCategories);
-            setCategories(finalCategories);
-            broadcastUpdate(finalCategories);
-            if (needsSync) {
-              void syncMergedCategoriesToFirestore(finalCategories);
-            }
-            console.log('[MenuContext] snapshot ->', finalCategories.length);
-            console.log('[MenuContext] snapshot size ->', finalCategories.length);
-          } else if (snapshot.empty) {
-            // Attempt auto-seed if empty
-            seedFirestoreIfEmpty().then(() => {
-              if (categoriesRef.current.length === 0) {
-                const fallback = getDevFallbackCategories();
-                setCategories(fallback);
-                console.log('[MenuContext] snapshot ->', fallback.length);
-                console.log('[MenuContext] snapshot size (seed fallback) ->', fallback.length);
-              }
-            });
-          }
-        },
-        (error) => {
-          console.warn('[MenuContext] Firestore collection onSnapshot error:', error);
-          if (categoriesRef.current.length === 0) {
-            const fallback = getDevFallbackCategories();
-            setCategories(fallback);
-            console.log('[MenuContext] snapshot ->', fallback.length);
-            console.log('[MenuContext] snapshot size (offline fallback) ->', fallback.length);
-          }
-        }
-      );
-    } catch (err) {
-      console.warn('[MenuContext] Failed to attach collection onSnapshot:', err);
+    } catch {
+      if (categoriesRef.current.length === 0) {
+        setCategories(getDevFallbackCategories());
+      }
     }
 
     return () => {
@@ -443,39 +326,32 @@ export function MenuProvider({ children }: { children: ReactNode }) {
       if (bc) bc.close();
       window.removeEventListener(CUSTOM_EVENT_NAME, handleCustomEvent);
       if (unsubscribeCatDoc) unsubscribeCatDoc();
-      if (unsubscribeFirestoreCol) unsubscribeFirestoreCol();
     };
-  }, [broadcastUpdate, seedFirestoreIfEmpty, syncMergedCategoriesToFirestore]);
+  }, [broadcastUpdate]);
 
-  // Admin Write Operations - Direct to Firestore docs with same docId as customer menu, NO localStorage.dineview_menu writes
+  // Admin Write Operations - Instant local update & non-blocking Firestore sync
   const persistCategoryDoc = async (categoryId: string, updatedCat: MenuCategory, allCats: MenuCategory[]) => {
     // 1. Instant local update & real-time broadcast
     applyCategoriesUpdate(allCats, true);
 
-    // 2. Write to Firestore doc with docId = categoryId
-    try {
-      const pos = getCategoryPosition(categoryId, allCats.findIndex(c => c.id === categoryId));
-      await setDoc(doc(db, 'menu', categoryId), {
-        id: categoryId,
-        name: updatedCat.name,
-        position: pos,
-        items: updatedCat.items,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
-    } catch (err) {
-      console.warn(`[MenuContext] Failed to write Firestore doc /menu/${categoryId}:`, err);
-    }
-
-    // 3. Write unified categories doc /menu/categories
-    try {
-      await setDoc(doc(db, 'menu', 'categories'), {
-        categories: allCats,
-        position: 0,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
-    } catch (err) {
-      console.warn('[MenuContext] Failed to write /menu/categories:', err);
-    }
+    // 2. Best-effort non-blocking write to Firestore (gracefully skips when daily write quota is exhausted)
+    const pos = getCategoryPosition(categoryId, allCats.findIndex(c => c.id === categoryId));
+    await executeFirestoreWrite(() =>
+      Promise.all([
+        setDoc(doc(db, 'menu', categoryId), {
+          id: categoryId,
+          name: updatedCat.name,
+          position: pos,
+          items: updatedCat.items,
+          updatedAt: new Date().toISOString()
+        }, { merge: true }),
+        setDoc(doc(db, 'menu', 'categories'), {
+          categories: allCats,
+          position: 0,
+          updatedAt: new Date().toISOString()
+        }, { merge: true }),
+      ])
+    );
   };
 
   const addMenuItem = async (categoryId: string, item: MenuItem) => {
@@ -583,16 +459,16 @@ export function MenuProvider({ children }: { children: ReactNode }) {
     const updated = categories.filter(cat => cat.id !== categoryId);
     applyCategoriesUpdate(updated, true);
 
-    try {
-      await deleteDoc(doc(db, 'menu', categoryId));
-      await setDoc(doc(db, 'menu', 'categories'), {
-        categories: updated,
-        position: 0,
-        updatedAt: new Date().toISOString()
-      }, { merge: true });
-    } catch (err) {
-      console.warn(`[MenuContext] Failed to delete Firestore doc /menu/${categoryId}:`, err);
-    }
+    await executeFirestoreWrite(() =>
+      Promise.all([
+        deleteDoc(doc(db, 'menu', categoryId)),
+        setDoc(doc(db, 'menu', 'categories'), {
+          categories: updated,
+          position: 0,
+          updatedAt: new Date().toISOString()
+        }, { merge: true }),
+      ])
+    );
   };
 
   return (

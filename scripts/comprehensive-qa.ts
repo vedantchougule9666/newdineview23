@@ -377,16 +377,16 @@ async function runComprehensiveAudit() {
     const modelOk =
       existsPublic &&
       existsDist &&
-      publicSize > 6000000 &&
-      distSize > 6000000 &&
+      publicSize > 100000 &&
+      distSize > 100000 &&
       modelRes.status === 200 &&
-      modelRes.len > 6000000;
+      modelRes.len === publicSize;
 
     record(
       'AREA 13',
       '3D Model File & HTTP Asset Endpoint',
       modelOk,
-      `burger.glb exists in public (${(publicSize / (1024 * 1024)).toFixed(2)} MB) and dist (${(distSize / (1024 * 1024)).toFixed(2)} MB), served via HTTP 200.`
+      `burger.glb exists in public (${(publicSize / 1024).toFixed(1)} KB) and dist (${(distSize / 1024).toFixed(1)} KB), served via HTTP 200.`
     );
   } catch (err: any) {
     record('AREA 13', '3D Viewer Test', false, err.message);

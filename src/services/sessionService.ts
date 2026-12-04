@@ -12,7 +12,7 @@ import {
   runTransaction, 
   onSnapshot 
 } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, executeFirestoreWrite } from '../lib/firebase';
 import type { Order } from '../context/OrderContext';
 import { maskPhone } from './customerService';
 import { isPayableOrder } from './billingService';
@@ -142,18 +142,24 @@ export async function ensureSession(
     };
 
     // Save session in orders collection (which is verified permitted in cloud rules)
-    await setDoc(doc(db, 'orders', sessionId), newSession);
+    await executeFirestoreWrite(() => setDoc(doc(db, 'orders', sessionId), newSession));
 
     // Also attempt to link table document if permitted
     try {
       const tableRef = doc(db, 'tables', cleanTableId);
-      await setDoc(tableRef, { 
-        id: cleanTableId, 
-        name: tableName ? tableName.trim() : `Table ${cleanTableId}`, 
-        active: true, 
-        activeSessionId: sessionId 
-      }, { merge: true });
-    } catch (tblErr) {
+      await executeFirestoreWrite(() =>
+        setDoc(
+          tableRef,
+          {
+            id: cleanTableId,
+            name: tableName ? tableName.trim() : `Table ${cleanTableId}`,
+            active: true,
+            activeSessionId: sessionId,
+          },
+          { merge: true }
+        )
+      );
+    } catch {
       console.warn(`[sessionService] Note: table document pointer saved locally for ${cleanTableId}`);
     }
 
@@ -176,43 +182,45 @@ export async function addOrderToSession(
   if (!sessionId) return;
 
   try {
-    await runTransaction(db, async (transaction) => {
-      const sessionRef = doc(db, 'orders', sessionId);
-      const sessionDoc = await transaction.get(sessionRef);
+    await executeFirestoreWrite(() =>
+      runTransaction(db, async (transaction) => {
+        const sessionRef = doc(db, 'orders', sessionId);
+        const sessionDoc = await transaction.get(sessionRef);
 
-      if (!sessionDoc.exists()) {
-        throw new Error(`Session ${sessionId} not found`);
-      }
+        if (!sessionDoc.exists()) {
+          throw new Error(`Session ${sessionId} not found`);
+        }
 
-      const current = sessionDoc.data() as TableSession;
-      if (current.status === 'closed') {
-        const closedErr: any = new Error(
-          'This table session is closed. New items or orders cannot be added to a closed session.'
-        );
-        closedErr.code = 'SESSION_CLOSED';
-        throw closedErr;
-      }
+        const current = sessionDoc.data() as TableSession;
+        if (current.status === 'closed') {
+          const closedErr: any = new Error(
+            'This table session is closed. New items or orders cannot be added to a closed session.'
+          );
+          closedErr.code = 'SESSION_CLOSED';
+          throw closedErr;
+        }
 
-      const orderIds = Array.isArray(current.orderIds) ? current.orderIds : [];
-      const alreadyLinked = orderIds.includes(order.id);
-      const updatedOrderIds = alreadyLinked ? orderIds : [...orderIds, order.id];
+        const orderIds = Array.isArray(current.orderIds) ? current.orderIds : [];
+        const alreadyLinked = orderIds.includes(order.id);
+        const updatedOrderIds = alreadyLinked ? orderIds : [...orderIds, order.id];
 
-      const isConfirmedPayable = isPayableOrder({ status: order.status });
-      const newTotal =
-        !alreadyLinked && isConfirmedPayable
-          ? Number((current.totalAmount || 0) + (order.total || 0))
-          : Number(current.totalAmount || 0);
-      const newItemsCount =
-        !alreadyLinked && isConfirmedPayable
-          ? Number((current.itemsCount || 0) + (order.itemsCount || 0))
-          : Number(current.itemsCount || 0);
+        const isConfirmedPayable = isPayableOrder({ status: order.status });
+        const newTotal =
+          !alreadyLinked && isConfirmedPayable
+            ? Number((current.totalAmount || 0) + (order.total || 0))
+            : Number(current.totalAmount || 0);
+        const newItemsCount =
+          !alreadyLinked && isConfirmedPayable
+            ? Number((current.itemsCount || 0) + (order.itemsCount || 0))
+            : Number(current.itemsCount || 0);
 
-      transaction.update(sessionRef, {
-        totalAmount: newTotal,
-        itemsCount: newItemsCount,
-        orderIds: updatedOrderIds,
-      });
-    });
+        transaction.update(sessionRef, {
+          totalAmount: newTotal,
+          itemsCount: newItemsCount,
+          orderIds: updatedOrderIds,
+        });
+      })
+    );
     console.log('[sessionService] addOrderToSession -> linked order', order.id, 'to session', sessionId);
   } catch (err: any) {
     console.error(`[sessionService] addOrderToSession failed for session ${sessionId}, order ${order.id}:`, err?.code, err?.message);
@@ -235,39 +243,41 @@ export async function closeSession(sessionId: string, managerId = 'Kitchen Manag
   try {
     let tableIdToClear: string | null = null;
 
-    await runTransaction(db, async (transaction) => {
-      const sessionRef = doc(db, 'orders', sessionId);
-      const sessionSnap = await transaction.get(sessionRef);
+    await executeFirestoreWrite(() =>
+      runTransaction(db, async (transaction) => {
+        const sessionRef = doc(db, 'orders', sessionId);
+        const sessionSnap = await transaction.get(sessionRef);
 
-      if (!sessionSnap.exists()) {
-        throw new Error(`Session ${sessionId} not found.`);
-      }
+        if (!sessionSnap.exists()) {
+          throw new Error(`Session ${sessionId} not found.`);
+        }
 
-      const sessionData = sessionSnap.data() as TableSession;
-      if (sessionData.status === 'closed') {
-        return; // Already closed
-      }
+        const sessionData = sessionSnap.data() as TableSession;
+        if (sessionData.status === 'closed') {
+          return; // Already closed
+        }
 
-      tableIdToClear = sessionData.tableId || null;
-      const endedAt = new Date().toISOString();
-      const startTime = new Date(sessionData.startedAt).getTime();
-      const endTime = new Date(endedAt).getTime();
-      const durationMinutes = Math.max(1, Math.round((endTime - startTime) / (1000 * 60)));
+        tableIdToClear = sessionData.tableId || null;
+        const endedAt = new Date().toISOString();
+        const startTime = new Date(sessionData.startedAt).getTime();
+        const endTime = new Date(endedAt).getTime();
+        const durationMinutes = Math.max(1, Math.round((endTime - startTime) / (1000 * 60)));
 
-      // Close session in orders collection
-      transaction.update(sessionRef, {
-        status: 'closed',
-        endedAt,
-        durationMinutes,
-        closedBy: managerId,
-      });
-    });
+        // Close session in orders collection
+        transaction.update(sessionRef, {
+          status: 'closed',
+          endedAt,
+          durationMinutes,
+          closedBy: managerId,
+        });
+      })
+    );
 
     // Outside transaction, clear table pointer if possible (non-blocking)
     if (tableIdToClear && tableIdToClear !== 'COUNTER') {
       try {
         const tableRef = doc(db, 'tables', tableIdToClear);
-        await updateDoc(tableRef, { activeSessionId: null });
+        await executeFirestoreWrite(() => updateDoc(tableRef, { activeSessionId: null }));
       } catch {
         // Ignore if tables collection permissions are restricted in cloud
       }
@@ -327,11 +337,13 @@ export async function recalcSessionTotal(
       }
     });
 
-    await updateDoc(sessionRef, {
-      totalAmount,
-      itemsCount,
-      orderIds,
-    });
+    await executeFirestoreWrite(() =>
+      updateDoc(sessionRef, {
+        totalAmount,
+        itemsCount,
+        orderIds,
+      })
+    );
 
     return { totalAmount, itemsCount };
   } catch (err) {

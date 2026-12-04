@@ -1,13 +1,14 @@
 import "dotenv/config";
 import crypto from "crypto";
 import express from "express";
+import fs from "fs";
 import path from "path";
 import os from "os";
 import { GoogleGenAI } from "@google/genai";
 import {
   CANONICAL_CUSTOMER_APP_URL,
   sanitizeCustomerAppOrigin,
-} from "./src/config/customerAppUrl";
+} from "./src/config/customerAppUrl.ts";
 
 // --- Server-Side Staff Auth & Customer Phone Privacy Vault ---
 const STAFF_COOKIE_NAME = "dineview_staff_session";
@@ -628,7 +629,7 @@ CRITICAL RULES:
 
 async function startServer() {
   const app = express();
-  const PORT = process.env.NODE_ENV === "production" ? (Number(process.env.PORT) || 3000) : 3000;
+  const PORT = Number(process.env.PORT || 3000);
 
   // Enable CORS: never use wildcard '*' on authenticated staff routes
   app.use((req, res, next) => {
@@ -1022,7 +1023,16 @@ If the guest asks "what did I order last time?", "reorder my favorites", or asks
   });
 
   // Vite middleware for development vs static files for production
-  if (process.env.NODE_ENV !== "production") {
+  const distPath = path.join(process.cwd(), "dist");
+  const publicPath = path.join(process.cwd(), "public");
+  const distIndexHtml = path.join(distPath, "index.html");
+  const hasBuiltDist = fs.existsSync(distIndexHtml);
+  const isProduction =
+    process.env.NODE_ENV === "production" ||
+    process.env.npm_lifecycle_event === "start" ||
+    Boolean(process.env.K_SERVICE);
+
+  if (!isProduction || !hasBuiltDist) {
     const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
@@ -1030,19 +1040,38 @@ If the guest asks "what did I order last time?", "reorder my favorites", or asks
     });
     app.use(vite.middlewares);
   } else {
-    const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (_req, res) => {
-      res.sendFile(path.join(distPath, "index.html"));
+    app.use(express.static(publicPath));
+    app.use("/api/*", (_req, res) => {
+      res.status(404).json({ error: "API endpoint not found" });
+    });
+    app.get("*", (req, res) => {
+      if (
+        req.path.startsWith("/models/") ||
+        req.path.startsWith("/images/") ||
+        req.path.startsWith("/assets/")
+      ) {
+        return res.status(404).end();
+      }
+      res.sendFile(distIndexHtml);
     });
   }
 
-  app.listen(PORT, "0.0.0.0", () => {
+  const server = app.listen(PORT, "0.0.0.0", () => {
     const localIp = getLocalIpAddress();
-    console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`DineView server running on port ${PORT}`);
+    console.log(`Server running on http://0.0.0.0:${PORT} (mode: ${isProduction ? "production" : "development"})`);
     console.log(`📱 Mobile Wi-Fi Access: http://${localIp}:${PORT}`);
+  });
+
+  server.on("error", (err) => {
+    console.error(`[DineView Server] Failed to listen on 0.0.0.0:${PORT}:`, err);
+    process.exit(1);
   });
 }
 
-startServer();
+startServer().catch((err) => {
+  console.error("[DineView Server] Fatal startup error:", err);
+  process.exit(1);
+});
 

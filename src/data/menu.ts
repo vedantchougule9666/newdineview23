@@ -204,8 +204,8 @@ export const MENU_DATA: MenuCategory[] = [
         tags: [],
         available: true,
         maxPerOrder: 20,
-        modelUrl: '/models/ar/Grilled Kebab Feast with Dips-5.glb',
-        modelUrlAr: '/models/ar/Grilled Kebab Feast with Dips-5.glb',
+        modelUrl: '/models/ar/Grilled Kebab Feast with Dips-5-1.glb',
+        modelUrlAr: '/models/ar/Grilled Kebab Feast with Dips-5-1.glb',
         translations: DISH_TRANSLATIONS.m7,
       },
       {
@@ -292,7 +292,6 @@ export const MENU_DATA: MenuCategory[] = [
         maxPerOrder: 20,
         modelUrl: '/models/ar/Burgers and Golden Fries meal.glb',
         modelUrlAr: '/models/ar/Burgers and Golden Fries meal.glb',
-        iosSrc: '/models/ar/Burgers and Golden Fries meal.usdz',
         translations: DISH_TRANSLATIONS.m10,
       },
       {

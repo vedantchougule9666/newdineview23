@@ -1,5 +1,5 @@
 import { doc, getDoc, setDoc, updateDoc, collection, query, where, getDocs } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, executeFirestoreWrite } from '../lib/firebase';
 import { Order } from '../context/OrderContext';
 import { CartItem } from '../context/CartContext';
 import { MENU_DATA } from '../data/menu';
@@ -235,12 +235,10 @@ export async function recordCustomerOrder(
       localStorage.setItem(`dineview_cust_${normalized}`, JSON.stringify(updatedProfile));
     } catch {}
 
-    // Sync to Firestore
-    try {
-      await setDoc(doc(db, 'customers', normalized), updatedProfile, { merge: true });
-    } catch (fsErr) {
-      console.warn('Firestore customer profile write notice (cached locally):', fsErr);
-    }
+    // Sync to Firestore (best-effort; skips cleanly if write quota is exhausted)
+    await executeFirestoreWrite(() =>
+      setDoc(doc(db, 'customers', normalized), updatedProfile, { merge: true })
+    );
 
     return updatedProfile;
   } catch (error) {
@@ -259,9 +257,11 @@ export async function updateCustomerSpendDelta(phone: string, deltaAmount: numbe
     const existing = await getCustomerProfile(normalized);
     if (!existing) return;
     const newTotal = Math.max(0, (existing.totalSpent || 0) + deltaAmount);
-    await updateDoc(doc(db, 'customers', normalized), {
-      totalSpent: newTotal,
-    });
+    await executeFirestoreWrite(() =>
+      updateDoc(doc(db, 'customers', normalized), {
+        totalSpent: newTotal,
+      })
+    );
   } catch (err) {
     console.warn('Could not update customer spend delta:', err);
   }

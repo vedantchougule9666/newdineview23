@@ -1,7 +1,7 @@
 import React, { createContext, useContext, useState, useEffect, ReactNode, useCallback } from 'react';
 import { useLocation } from 'react-router-dom';
 import { collection, onSnapshot, doc, setDoc, updateDoc, deleteDoc, getDocs } from 'firebase/firestore';
-import { db } from '../lib/firebase';
+import { db, executeFirestoreWrite } from '../lib/firebase';
 
 export interface RestaurantTable {
   id: string; // e.g. "T05"
@@ -274,11 +274,7 @@ export function TableProvider({ children }: { children: ReactNode }) {
       active: true,
       createdAt: new Date().toISOString(),
     };
-    try {
-      await setDoc(doc(db, 'tables', cleanId), newTable);
-    } catch (err) {
-      console.warn('Firestore setDoc failed, saving table locally:', err);
-    }
+    await executeFirestoreWrite(() => setDoc(doc(db, 'tables', cleanId), newTable));
     setAllTables((prev) => {
       const existing = prev.filter((t) => t.id !== cleanId);
       const updated = [...existing, newTable].sort((a, b) => a.id.localeCompare(b.id, undefined, { numeric: true }));
@@ -293,11 +289,7 @@ export function TableProvider({ children }: { children: ReactNode }) {
 
   const toggleTableActive = useCallback(async (id: string, active: boolean) => {
     const cleanId = id.trim().toUpperCase();
-    try {
-      await updateDoc(doc(db, 'tables', cleanId), { active });
-    } catch (err) {
-      console.warn('Firestore updateDoc failed, updating table locally:', err);
-    }
+    await executeFirestoreWrite(() => updateDoc(doc(db, 'tables', cleanId), { active }));
     setAllTables((prev) => {
       const updated = prev.map((t) => (t.id === cleanId ? { ...t, active } : t));
       try { localStorage.setItem('dineview_demo_tables', JSON.stringify(updated)); } catch {}
@@ -310,11 +302,7 @@ export function TableProvider({ children }: { children: ReactNode }) {
 
   const deleteTable = useCallback(async (id: string) => {
     const cleanId = id.trim().toUpperCase();
-    try {
-      await deleteDoc(doc(db, 'tables', cleanId));
-    } catch (err) {
-      console.warn('Firestore deleteDoc failed, deleting table locally:', err);
-    }
+    await executeFirestoreWrite(() => deleteDoc(doc(db, 'tables', cleanId)));
     setAllTables((prev) => {
       const updated = prev.filter((t) => t.id !== cleanId);
       try { localStorage.setItem('dineview_demo_tables', JSON.stringify(updated)); } catch {}
