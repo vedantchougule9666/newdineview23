@@ -121,6 +121,21 @@ function findDishByName(text: string, allItems: { item: MenuItem }[]): MenuItem 
   const normalized = text.toLowerCase();
   
   // Specific alias mappings
+  if (normalized.includes('seeded burger') || normalized.includes('gourmet seeded') || normalized.includes('burger platter')) {
+    return allItems.find(i => i.item.id === 'm8')?.item || null;
+  }
+  if (normalized.includes('double burger') || normalized.includes('burger combo')) {
+    return allItems.find(i => i.item.id === 'm10')?.item || null;
+  }
+  if (normalized.includes('grilled chicken') || normalized.includes('chicken meal') || normalized.includes('herbed rice')) {
+    return allItems.find(i => i.item.id === 'm9')?.item || null;
+  }
+  if (normalized.includes('frappe') || normalized.includes('frappé') || normalized.includes('caramel cream')) {
+    return allItems.find(i => i.item.id === 'dr3')?.item || null;
+  }
+  if (normalized.includes('breakfast') || normalized.includes('pancake') || normalized.includes('american breakfast')) {
+    return allItems.find(i => i.item.id === 'm11')?.item || null;
+  }
   if (normalized.includes('burger')) return allItems.find(i => i.item.id === 's4')?.item || null;
   if (normalized.includes('thai basil') || normalized.includes('spicy chicken') || normalized.includes('thai chicken')) {
     return allItems.find(i => i.item.id === 'm4')?.item || null;
@@ -389,8 +404,9 @@ export function getFoodRecommendations(
   // -------------------------------------------------------------
   // 3. FEATURE 8 & 9: BUILD MY MEAL / BUDGET COMBINATIONS
   // -------------------------------------------------------------
-  if (/\b(build\s*(?:me\s*)?(?:a\s*)?meal|create\s*(?:a\s*)?meal|set\s*menu|combo|full\s*course|starter.*main.*drink)\b/i.test(normalizedQuery) ||
-      (/\b(meal\s*under|for\s*₹?\d+)\b/i.test(normalizedQuery) && /\b(build|make|give\s*me\s*a\s*meal|full)\b/i.test(normalizedQuery))) {
+  if (!/\b(double\s*burger\s*combo|burger\s*combo)\b/i.test(normalizedQuery) && (
+      /\b(build\s*(?:me\s*)?(?:a\s*)?meal|create\s*(?:a\s*)?meal|set\s*menu|combo|full\s*course|starter.*main.*drink)\b/i.test(normalizedQuery) ||
+      (/\b(meal\s*under|for\s*₹?\d+)\b/i.test(normalizedQuery) && /\b(build|make|give\s*me\s*a\s*meal|full)\b/i.test(normalizedQuery)))) {
     
     // Extract budget or default to ₹3000
     const budgetMatch = normalizedQuery.match(/(?:₹|rs\.?|inr|under|for)?\s*(\d{3,5})/i);

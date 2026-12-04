@@ -190,8 +190,9 @@ export function MenuProvider({ children }: { children: ReactNode }) {
     if (isSyncingDefaultsRef.current) return;
     isSyncingDefaultsRef.current = true;
     try {
-      for (let idx = 0; idx < mergedList.length; idx++) {
-        const cat = mergedList[idx];
+      const cleanList: MenuCategory[] = JSON.parse(JSON.stringify(mergedList));
+      for (let idx = 0; idx < cleanList.length; idx++) {
+        const cat = cleanList[idx];
         const pos = getCategoryPosition(cat.id, idx);
         await setDoc(doc(db, 'menu', cat.id), {
           id: cat.id,
@@ -202,7 +203,7 @@ export function MenuProvider({ children }: { children: ReactNode }) {
         }, { merge: true });
       }
       await setDoc(doc(db, 'menu', 'categories'), {
-        categories: mergedList,
+        categories: cleanList,
         position: 0,
         updatedAt: new Date().toISOString()
       }, { merge: true });
